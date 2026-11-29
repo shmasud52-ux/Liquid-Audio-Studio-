@@ -1,5 +1,8 @@
 package com.masud.liquidaudio
 
+import android.content.Intent
+import android.media.AudioDeviceInfo
+import android.media.AudioManager
 import android.media.MediaPlayer
 import android.media.audiofx.BassBoost
 import android.media.audiofx.Equalizer
@@ -37,6 +40,19 @@ class MainActivity : ComponentActivity() {
     private var bass: BassBoost? = null
     private var space: Virtualizer? = null
 
+    private fun outputDeviceName(): String {
+        val manager = getSystemService(AUDIO_SERVICE) as AudioManager
+        val outputs = manager.getDevices(AudioManager.GET_DEVICES_OUTPUTS)
+        val active = outputs.firstOrNull {
+            it.type == AudioDeviceInfo.TYPE_BLUETOOTH_A2DP ||
+                it.type == AudioDeviceInfo.TYPE_BLE_HEADSET ||
+                it.type == AudioDeviceInfo.TYPE_WIRED_HEADPHONES ||
+                it.type == AudioDeviceInfo.TYPE_WIRED_HEADSET
+        }
+        return active?.productName?.toString()?.takeIf { it.isNotBlank() }
+            ?: "No wired/Bluetooth headset detected"
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         setContent {
@@ -45,7 +61,13 @@ class MainActivity : ComponentActivity() {
                 toggle = { player?.let { if (it.isPlaying) it.pause() else runCatching { it.start() } } },
                 band = ::setBand,
                 bass = { runCatching { this.bass?.setStrength((it * 1000).toInt().toShort()) } },
-                space = { runCatching { this.space?.setStrength((it * 1000).toInt().toShort()) } }
+                space = { runCatching { this.space?.setStrength((it * 1000).toInt().toShort()) } },
+                detectedOutput = ::outputDeviceName,
+                openHocoApp = {
+                    runCatching {
+                        startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("https://play.google.com/store/search?q=hoco.music&c=apps")))
+                    }
+                }
             )
         }
     }
@@ -91,17 +113,27 @@ class MainActivity : ComponentActivity() {
 @Composable
 private fun AudioScreen(
     choose: (Uri) -> Unit, toggle: () -> Unit, band: (Int, Float) -> Unit,
-    bass: (Float) -> Unit, space: (Float) -> Unit
+    bass: (Float) -> Unit, space: (Float) -> Unit,
+    detectedOutput: () -> String, openHocoApp: () -> Unit
 ) {
     var track by remember { mutableStateOf("No track selected") }
     var playing by remember { mutableStateOf(false) }
     var preset by remember { mutableStateOf("Balanced") }
+    var selectedDevice by remember { mutableStateOf("HOCO EQ32 Astute") }
+    var outputName by remember { mutableStateOf(detectedOutput()) }
     var bassValue by remember { mutableFloatStateOf(.25f) }
     var spaceValue by remember { mutableFloatStateOf(.2f) }
     val values = remember { mutableStateListOf(*Array(10) { .5f }) }
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) { track = uri.lastPathSegment ?: "Audio selected"; playing = true; choose(uri) }
     }
+
+    val isHoco = selectedDevice == "HOCO EQ32 Astute"
+    val deviceDescription = if (isHoco) "Bluetooth 6.0 • TWS earbuds" else "3.5 mm • Wired IEM"
+    val profileHint = if (isHoco)
+        "HOCO EQ32 profile selected. Connect your earbuds in Android Bluetooth settings, then refresh the output status."
+    else
+        "KZ ZSN Pro X profile selected. This wired IEM uses passive noise isolation."
 
     MaterialTheme(colorScheme = darkColorScheme(primary = cyan, secondary = mint, surface = glass)) {
         Box(Modifier.fillMaxSize().background(Brush.verticalGradient(listOf(Color(0xFF10283A), Color(0xFF07121D), Color(0xFF061019))))) {
@@ -113,9 +145,32 @@ private fun AudioScreen(
                 }
                 item {
                     CardBox {
+                        Text("DEVICE PROFILE", color = cyan, fontWeight = FontWeight.Bold)
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            FilterChip(selected = !isHoco, onClick = { selectedDevice = "KZ ZSN Pro X"; preset = "Balanced" }, label = { Text("KZ ZSN Pro X") })
+                            FilterChip(selected = isHoco, onClick = { selectedDevice = "HOCO EQ32 Astute"; preset = "HOCO Balanced" }, label = { Text("HOCO EQ32") })
+                        }
+                        Text(selectedDevice, color = Color.White, fontSize = 20.sp, fontWeight = FontWeight.SemiBold)
+                        Text(deviceDescription, color = mint, fontSize = 12.sp)
+                        Text(profileHint, color = Color.LightGray, fontSize = 12.sp)
+                        Divider(color = cyan.copy(alpha = .2f))
+                        Text("CONNECTED OUTPUT", color = cyan, fontWeight = FontWeight.Bold, fontSize = 11.sp)
+                        Text(outputName, color = Color.White, fontSize = 13.sp)
+                        OutlinedButton(onClick = { outputName = detectedOutput() }) {
+                            Icon(Icons.Default.Refresh, null); Text(" Refresh device status")
+                        }
+                        if (isHoco) {
+                            OutlinedButton(onClick = openHocoApp) {
+                                Icon(Icons.Default.OpenInNew, null); Text(" Find HOCO app")
+                            }
+                        }
+                    }
+                }
+                item {
+                    CardBox {
                         Text("NOW PLAYING", color = cyan, fontWeight = FontWeight.Bold)
                         Text(track, color = Color.White, maxLines = 1)
-                        Text("KZ ZSN Pro X • Wired IEM", color = Color.LightGray, fontSize = 12.sp)
+                        Text("$selectedDevice • $deviceDescription", color = Color.LightGray, fontSize = 12.sp)
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             Button(onClick = { picker.launch(arrayOf("audio/*")) }) { Icon(Icons.Default.FolderOpen, null); Text(" Choose audio") }
                             IconButton(onClick = { toggle(); playing = !playing }) { Icon(if (playing) Icons.Default.PauseCircle else Icons.Default.PlayCircle, null, tint = mint) }
@@ -131,13 +186,17 @@ private fun AudioScreen(
                             TextButton(onClick = { expanded = true }) { Text("Change") }
                         }
                         DropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }) {
-                            listOf("Balanced", "Deep Bass", "Vocal Clear", "Bright").forEach { name ->
+                            val presets = if (isHoco)
+                                listOf("HOCO Balanced", "HOCO Bass", "HOCO Vocal", "HOCO Soft Treble")
+                            else listOf("Balanced", "Deep Bass", "Vocal Clear", "Bright")
+                            presets.forEach { name ->
                                 DropdownMenuItem(text = { Text(name) }, onClick = {
                                     preset = name; expanded = false
                                     val p = when (name) {
-                                        "Deep Bass" -> listOf(.78f,.72f,.64f,.54f,.49f,.48f,.52f,.55f,.58f,.60f)
-                                        "Vocal Clear" -> listOf(.40f,.43f,.47f,.60f,.68f,.70f,.65f,.60f,.57f,.55f)
+                                        "Deep Bass", "HOCO Bass" -> listOf(.78f,.72f,.64f,.54f,.49f,.48f,.52f,.55f,.58f,.60f)
+                                        "Vocal Clear", "HOCO Vocal" -> listOf(.40f,.43f,.47f,.60f,.68f,.70f,.65f,.60f,.57f,.55f)
                                         "Bright" -> listOf(.42f,.44f,.47f,.50f,.52f,.56f,.62f,.68f,.72f,.75f)
+                                        "HOCO Soft Treble" -> listOf(.56f,.56f,.55f,.53f,.52f,.50f,.47f,.43f,.40f,.38f)
                                         else -> List(10) { .5f }
                                     }
                                     p.forEachIndexed { i, v -> values[i] = v; band(i, v) }
@@ -171,9 +230,9 @@ private fun AudioScreen(
                 }
                 item {
                     CardBox {
-                        Icon(Icons.Default.MicOff, null, tint = mint)
-                        Text("ANC LIMITATION", color = Color.White, fontWeight = FontWeight.Bold)
-                        Text("KZ ZSN Pro X is wired and has passive isolation. An app cannot create real Active Noise Cancellation. EQ effects here apply only to audio played inside this app.", color = Color.LightGray, fontSize = 12.sp)
+                        Icon(Icons.Default.Info, null, tint = mint)
+                        Text("TWS CONTROL NOTE", color = Color.White, fontWeight = FontWeight.Bold)
+                        Text("The HOCO EQ32 profile provides app-side EQ presets for audio played in this player. It does not directly change the earbuds' touch gestures, firmware EQ, ANC, or other proprietary settings. Use the official HOCO companion app for supported earbud controls. No real ANC is added by this app.", color = Color.LightGray, fontSize = 12.sp)
                     }
                 }
             }
